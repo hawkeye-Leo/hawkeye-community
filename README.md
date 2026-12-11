@@ -78,14 +78,21 @@ That is system-wide, keeps low-count hits, and skips symbol resolve so it return
 `!process` · `!modules` · `!threads`
 
 **Integrity**  
-`!check_cert` · `!check_hwnd` · `!hidden_windows` · `!hidden_windows_sim` · `!screensnap` · `!inline_hook` · `!iguard_scan`
+`!check_cert` · `!check_hwnd` · `!hidden_windows` · `!hidden_windows_sim` · `!screensnap` · `!draw_test` · `!inline_hook` · `!iguard_scan`
 
 **Memory**  
 `!pte` · `!pfn` · `!kernel_region` · `!dump` — mmcopy and map_io only
 
+**Analysis**  
+`!etw_ti_ppl` · `!etw_ti_start` · `!etw_ti_stop` — Antimalware PPL and live Threat-Intelligence trace
+
 ### Symbols
 
 `!sym` — download, load, resolve, and list PDBs (with `!probe`)
+
+### Hidden communication
+
+`!commu` — kernel-created composition surface + vtable-clone hook + user-stack packet channel (`-init` / `-hook` / `-fire` / `-unhook`)
 
 ### Staging
 
