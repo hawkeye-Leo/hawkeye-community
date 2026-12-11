@@ -32,6 +32,9 @@ VOID  CheckValidHwnd(CHECK_VALID_HWND* inout);
 VOID IGuardPitScan(IGUARD_PIT_SCAN* inout);
 VOID UsermodeCallbackInit(USERMODE_CALLBACK_INIT* inout);
 VOID UsermodeCallbackCall6(USERMODE_CALLBACK_CALL6* inout);
+VOID CCompositionCreate(CCOMPOSITION_CREATE_RESULT* inout);
+VOID CCompositionHook(CCOMPOSITION_HOOK_RESULT* inout);
+VOID CCompositionUnhook(CCOMPOSITION_UNHOOK_RESULT* inout);
 
 DWORD EnableTestSigning(LPWSTR outLogBuf, DWORD outLogBufChars);
 DWORD DisableTestSigning(LPWSTR outLogBuf, DWORD outLogBufChars);

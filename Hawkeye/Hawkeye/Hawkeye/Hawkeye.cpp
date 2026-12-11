@@ -220,6 +220,7 @@ QVector<HawkeyeCommandEntry> hawkeyeCommandCatalog()
         { QStringLiteral("!hidden_windows_sim"), QStringLiteral("Hide Hawkeye's main window with SetWindowDisplayAffinity to stage a test case for !hidden_windows (run !hidden_windows_sim for usage)"), QStringLiteral("!hidden_windows_sim -enable:<0|1>") },
         { QStringLiteral("!screensnap"), QStringLiteral("Capture the primary display via BitBlt after temporarily patching dwmcore RenderForCapture (run !screensnap for usage)"), QStringLiteral("!screensnap") },
         { QStringLiteral("!draw_test"), QStringLiteral("Kernel-to-user callback: draw a 10x10 solid red box on the main window (run !draw_test for usage)"), QStringLiteral("!draw_test") },
+        { QStringLiteral("!commu"), QStringLiteral("Hidden-communication experiment: composition surface + vtable-clone hook (run !commu for usage)"), QStringLiteral("!commu -init | -hook | -fire | -unhook") },
         { QStringLiteral("!kernel_region"), QStringLiteral("Identify kernel address range type (run !kernel_region for usage)"), QStringLiteral("!kernel_region -va:<0x...> | !kernel_region -list") },
         { QStringLiteral("!inject_sim"), QStringLiteral("Inject unsigned stub DLL via CreateRemoteThread+LoadLibraryW (run !inject_sim for usage)"), QStringLiteral("!inject_sim -pid:<pid> | -stop") },
         { QStringLiteral("!inline_hook_sim"), QStringLiteral("Patch HawkUnsignedStub .text in-memory to stage inline_hook test (run !inline_hook_sim for usage)"), QStringLiteral("!inline_hook_sim -pid:<pid> | -stop") },
@@ -4845,6 +4846,202 @@ void Hawkeye::handleCommandLine(const QString& command)
             }
         }
     }
+    else if (cmd == "!commu")
+    {
+        // -init stores the handle, -fire reuses it (function-level static in this block scope)
+        static ULONG64 s_commuSurfaceHandle = 0;
+        bool hasInit = false;
+        bool hasHook = false;
+        bool hasFire = false;
+        bool hasUnhook = false;
+        bool hasUnknown = false;
+        for (int i = 1; i < parts.size(); ++i) {
+            if (parts[i].compare("-init", Qt::CaseInsensitive) == 0) {
+                hasInit = true;
+            } else if (parts[i].compare("-hook", Qt::CaseInsensitive) == 0) {
+                hasHook = true;
+            } else if (parts[i].compare("-fire", Qt::CaseInsensitive) == 0) {
+                hasFire = true;
+            } else if (parts[i].compare("-unhook", Qt::CaseInsensitive) == 0) {
+                hasUnhook = true;
+            } else {
+                hasUnknown = true;
+            }
+        }
+
+        if (hasUnknown || (hasInit + hasHook + hasFire + hasUnhook) > 1) {
+            setOutputText("Usage: !commu -init | -hook | -fire | -unhook");
+            setOutputText("  Hidden-communication experiment (vtable-clone hook on dxgkrnl composition object):");
+            setOutputText("  !commu -init    create composition surface + resolve kernel object info");
+            setOutputText("  !commu -hook    clone inner object/vftable, repoint outer+0x10, slot0 = kernel hook");
+            setOutputText("  !commu -fire    user-mode trigger: stack magic+packet via NtValidateCompositionSurfaceHandle");
+            setOutputText("  !commu -unhook  restore outer+0x10 and free the clones");
+        }
+        else if (hasInit) {
+            CCOMPOSITION_CREATE_RESULT result = { 0 };
+            CCompositionCreate(&result);
+
+            if (result.errCode == CCOMPOSITION_ERR_NONE && result.surfaceHandle != 0) {
+                s_commuSurfaceHandle = result.surfaceHandle;
+                setOutputText("Composition surface created. [OK]");
+                setOutputText(QString("  SurfaceHandle : 0x%1").arg(result.surfaceHandle, 0, 16));
+                setOutputText(QString("  ObjSurface    : 0x%1").arg(result.objSurface, 0, 16));
+                setOutputText(QString("  InnerThisPtr  : 0x%1").arg(result.innerThisPtr, 0, 16));
+                setOutputText(QString("  InnerVftable0 : 0x%1").arg(result.innerVftable0, 0, 16));
+            }
+            else {
+                setOutputTextColored(
+                    QString("[FAILED] !commu -init: errCode=%1 status=0x%2")
+                        .arg(result.errCode)
+                        .arg(static_cast<ULONG>(result.status), 0, 16),
+                    QColor("#B71C1C"));
+                if (result.errCode == CCOMPOSITION_ERR_PATTERN_MISSING) {
+                    setOutputText("  dxgkrnl pattern not found in .text — update kCompositionCreatePattern in ccsurface.c for this build");
+                }
+                else if (result.errCode == CCOMPOSITION_ERR_CREATE_FAILED) {
+                    setOutputText("  NtCreateCompositionSurfaceHandle call failed, see status above");
+                }
+                else if (result.errCode == CCOMPOSITION_ERR_REF_FAILED) {
+                    setOutputText("  ObReferenceObjectByHandle failed on the returned handle");
+                }
+            }
+        }
+        else if (hasHook) {
+            CCOMPOSITION_HOOK_RESULT result = { 0 };
+            CCompositionHook(&result);
+
+            if (result.errCode == CCOMPOSITION_ERR_NONE) {
+                setOutputText("Vtable-clone hook installed. [OK]");
+                setOutputText(QString("  CloneObject : 0x%1  (outer+0x10 now points here)").arg(result.cloneObject, 0, 16));
+                setOutputText(QString("  CloneVtable : 0x%1  (slot0 = hook)").arg(result.cloneVtable, 0, 16));
+                setOutputText(QString("  OrigSlot0   : 0x%1  (mov eax,1 / ret stub)").arg(result.origSlot0, 0, 16));
+                setOutputText(QString("  HookFn      : 0x%1").arg(result.hookFn, 0, 16));
+            }
+            else {
+                setOutputTextColored(
+                    QString("[FAILED] !commu -hook: errCode=%1 status=0x%2")
+                        .arg(result.errCode)
+                        .arg(static_cast<ULONG>(result.status), 0, 16),
+                    QColor("#B71C1C"));
+                if (result.errCode == CCOMPOSITION_HOOK_ERR_NOT_INIT) {
+                    setOutputText("  run !commu -init first");
+                }
+                else if (result.errCode == CCOMPOSITION_HOOK_ERR_BAD_OBJECT) {
+                    setOutputText("  outer+0x10 no longer points at the init-time inner object — re-run !commu -init");
+                }
+                else if (result.errCode == CCOMPOSITION_HOOK_ERR_ALLOC) {
+                    setOutputText("  kernel pool allocation failed for the clones");
+                }
+                else if (result.errCode == CCOMPOSITION_HOOK_ERR_ALREADY) {
+                    setOutputText("  hook already installed (use !commu -unhook first)");
+                }
+                else if (result.errCode == CCOMPOSITION_HOOK_ERR_SLOT0_MISMATCH) {
+                    setOutputText("  slot0 is NOT the expected mov eax,1 / ret stub (B8 01 00 00 00 C3)");
+                    setOutputText("  dxgkrnl build drift: vftable[0] is no longer the validate stub, hook aborted");
+                }
+            }
+        }
+        else if (hasFire) {
+            if (s_commuSurfaceHandle == 0) {
+                setOutputTextColored("[FAILED] !commu -fire: run !commu -init first (no surface handle)", QColor("#B71C1C"));
+            } else {
+                HMODULE win32u = GetModuleHandleW(L"win32u.dll");
+                if (win32u == NULL) {
+                    win32u = LoadLibraryW(L"win32u.dll");
+                }
+                FARPROC validateFn = (win32u != NULL)
+                    ? GetProcAddress(win32u, "NtValidateCompositionSurfaceHandle") : NULL;
+                if (validateFn == NULL) {
+                    setOutputTextColored("[FAILED] !commu -fire: NtValidateCompositionSurfaceHandle not found in win32u.dll", QColor("#B71C1C"));
+                } else {
+                    // Stack-passed packet: the kernel hook reads it via TrapFrame->Rsp and writes statusOut back
+                    struct CCommuTestPacketQt {
+                        ULONG64 luidOut;    // legit path copies outer+0x18 here; 0 on dispatch path
+                        ULONG64 markerIn;   // user payload, echoed for verification
+                        ULONG64 statusOut;  // kernel writes CCOMMU_TEST_PACKET_MARKER_DONE here
+                    } packet;
+                    packet.luidOut = 0;
+                    packet.markerIn = 0x1122334455667788ULL;
+                    packet.statusOut = 0;
+
+                    // x64 machine-code stub (MSVC x64 has no inline asm). Stack layout derivation:
+                    //   at stub entry RSP=T (T ≡ 8 mod 16); after sub rsp,0x38, RSP=T-0x38;
+                    //   call rax makes it T-0x40 at syscall time (win32u stub never touches RSP);
+                    //   tf->Rsp+0x28 = T-0x18 = sub-frame [rsp+0x20], tf->Rsp+0x30 = T-0x10 = [rsp+0x28].
+                    //   48 83 EC 38       sub rsp, 0x38
+                    //   49 B8 <magic8>    movabs r8, magic
+                    //   4C 89 44 24 20    mov [rsp+0x20], r8     ; -> tf->Rsp+0x28
+                    //   48 89 54 24 28    mov [rsp+0x28], rdx    ; -> tf->Rsp+0x30 (rdx = &packet)
+                    //   48 B8 <fn8>       movabs rax, fn
+                    //   FF D0             call rax
+                    //   48 83 C4 38       add rsp, 0x38
+                    //   C3                ret
+                    UCHAR stubCode[0x40] = { 0 };
+                    ULONG64 magic = CCOMMU_MAGIC;
+                    ULONG64 fnAddr = (ULONG64)validateFn;
+                    size_t off = 0;
+                    stubCode[off++] = 0x48; stubCode[off++] = 0x83; stubCode[off++] = 0xEC; stubCode[off++] = 0x38;
+                    stubCode[off++] = 0x49; stubCode[off++] = 0xB8;
+                    memcpy(stubCode + off, &magic, 8); off += 8;
+                    stubCode[off++] = 0x4C; stubCode[off++] = 0x89; stubCode[off++] = 0x44; stubCode[off++] = 0x24; stubCode[off++] = 0x20;
+                    stubCode[off++] = 0x48; stubCode[off++] = 0x89; stubCode[off++] = 0x54; stubCode[off++] = 0x24; stubCode[off++] = 0x28;
+                    stubCode[off++] = 0x48; stubCode[off++] = 0xB8;
+                    memcpy(stubCode + off, &fnAddr, 8); off += 8;
+                    stubCode[off++] = 0xFF; stubCode[off++] = 0xD0;
+                    stubCode[off++] = 0x48; stubCode[off++] = 0x83; stubCode[off++] = 0xC4; stubCode[off++] = 0x38;
+                    stubCode[off++] = 0xC3;
+
+                    void* stubMem = VirtualAlloc(NULL, sizeof(stubCode), MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+                    if (stubMem == NULL) {
+                        setOutputTextColored("[FAILED] !commu -fire: VirtualAlloc for stub failed", QColor("#B71C1C"));
+                    } else {
+                        memcpy(stubMem, stubCode, sizeof(stubCode));
+                        FlushInstructionCache(GetCurrentProcess(), stubMem, sizeof(stubCode));
+
+                        typedef ULONG64 (NTAPI* CCommuStubFn)(HANDLE surfaceHandle, void* packet);
+                        CCommuStubFn stubFn = (CCommuStubFn)stubMem;
+                        ULONG64 ntstatus = stubFn((HANDLE)(ULONG_PTR)s_commuSurfaceHandle, &packet);
+                        VirtualFree(stubMem, 0, MEM_RELEASE);
+
+                        if (packet.statusOut == CCOMMU_TEST_PACKET_MARKER_DONE) {
+                            setOutputText("Kernel hook dispatched, packet round-trip complete. [OK]");
+                            setOutputText(QString("  NTSTATUS     : 0x%1 (0xC0000024 expected on dispatch)").arg(ntstatus, 0, 16));
+                            setOutputText(QString("  markerIn     : 0x%1").arg(packet.markerIn, 0, 16));
+                            setOutputText(QString("  statusOut    : 0x%1").arg(packet.statusOut, 0, 16));
+                        }
+                        else {
+                            setOutputText("Trigger completed, hook NOT dispatched (expected while unhooked). [NON-FATAL]");
+                            setOutputText(QString("  NTSTATUS     : 0x%1 (0 = legit validate path)").arg(ntstatus, 0, 16));
+                            setOutputText(QString("  luidOut      : 0x%1 (legit path writes outer+0x18 here)").arg(packet.luidOut, 0, 16));
+                            setOutputText(QString("  statusOut    : 0x%1").arg(packet.statusOut, 0, 16));
+                        }
+                    }
+                }
+            }
+        }
+        else if (hasUnhook) {
+            CCOMPOSITION_UNHOOK_RESULT result = { 0 };
+            CCompositionUnhook(&result);
+
+            if (result.errCode == CCOMPOSITION_ERR_NONE) {
+                setOutputText("Hook removed, outer+0x10 restored. [OK]");
+            }
+            else {
+                setOutputTextColored(
+                    QString("[FAILED] !commu -unhook: errCode=%1 status=0x%2")
+                        .arg(result.errCode)
+                        .arg(static_cast<ULONG>(result.status), 0, 16),
+                    QColor("#B71C1C"));
+                if (result.errCode == CCOMPOSITION_UNHOOK_ERR_NOT_HOOKED) {
+                    setOutputText("  nothing to unhook (hook not installed)");
+                }
+            }
+        }
+        else {
+            setOutputText("Usage: !commu -init | -hook | -fire | -unhook");
+            setOutputText("  !commu -init  create composition surface + resolve kernel object info");
+        }
+    }
     else if (cmd == "!draw_test")
     {
         draw_test(parts);
@@ -5942,6 +6139,10 @@ void Hawkeye::handleCommandLine(const QString& command)
         setOutputText("!iguard_scan - Scan kernel modules for CFG dispatch tampering (run !iguard_scan for usage)");
         setOutputText("!inline_hook - Scan user process modules for inline hooks (run !inline_hook for usage)");
         setOutputText("!inline_hook_sim - Patch HawkUnsignedStub in-memory to stage !inline_hook test (run !inline_hook_sim for usage)");
+        setOutputText("");
+
+        setOutputTextHeading("[Hidden Communication]");
+        setOutputText("!commu - Hidden-communication experiment: kernel-created composition surface + vtable-clone hook + user-stack packet channel (run !commu for usage)");
         setOutputText("");
 
         setOutputTextHeading("[Windows]");

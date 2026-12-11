@@ -521,6 +521,51 @@ VOID UsermodeCallbackCall6(USERMODE_CALLBACK_CALL6* inout)
 }
 
 
+VOID CCompositionCreate(CCOMPOSITION_CREATE_RESULT* inout)
+{
+	if (inout == NULL) {
+		return;
+	}
+
+	HawkDeviceIoControl(
+		IOCTL_CCOMPOSITION_CREATE,
+		inout,
+		sizeof(CCOMPOSITION_CREATE_RESULT),
+		inout,
+		sizeof(CCOMPOSITION_CREATE_RESULT));
+}
+
+
+VOID CCompositionHook(CCOMPOSITION_HOOK_RESULT* inout)
+{
+	if (inout == NULL) {
+		return;
+	}
+
+	HawkDeviceIoControl(
+		IOCTL_CCOMPOSITION_HOOK,
+		inout,
+		sizeof(CCOMPOSITION_HOOK_RESULT),
+		inout,
+		sizeof(CCOMPOSITION_HOOK_RESULT));
+}
+
+
+VOID CCompositionUnhook(CCOMPOSITION_UNHOOK_RESULT* inout)
+{
+	if (inout == NULL) {
+		return;
+	}
+
+	HawkDeviceIoControl(
+		IOCTL_CCOMPOSITION_UNHOOK,
+		inout,
+		sizeof(CCOMPOSITION_UNHOOK_RESULT),
+		inout,
+		sizeof(CCOMPOSITION_UNHOOK_RESULT));
+}
+
+
 void SetHawkeyeInstanceMutex(HANDLE mutex)
 {
 	g_instanceMutex = mutex;

@@ -21,6 +21,9 @@
 #define IOCTL_USERMODE_CALLBACK_INIT            CTL_CODE(FILE_DEVICE_UNKNOWN, 18, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_USERMODE_CALLBACK_CALL6           CTL_CODE(FILE_DEVICE_UNKNOWN, 19, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_ETW_TI_SET_PPL                    CTL_CODE(FILE_DEVICE_UNKNOWN, 20, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_CCOMPOSITION_CREATE               CTL_CODE(FILE_DEVICE_UNKNOWN, 21, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_CCOMPOSITION_HOOK                 CTL_CODE(FILE_DEVICE_UNKNOWN, 22, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_CCOMPOSITION_UNHOOK               CTL_CODE(FILE_DEVICE_UNKNOWN, 23, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
 typedef struct _ETW_TI_PPL_REQUEST
 {
@@ -28,6 +31,78 @@ typedef struct _ETW_TI_PPL_REQUEST
 	UCHAR  enable;
 	UCHAR  reserved[3];
 } ETW_TI_PPL_REQUEST, *PETW_TI_PPL_REQUEST;
+
+/*
+ * !commu -init experiment: create a DWM composition surface object in kernel
+ * context (NtCreateCompositionSurfaceHandle found by pattern in dxgkrnl.sys),
+ * then hand the surface handle back to the calling process. The handle stays
+ * open on purpose: later steps of the hidden-communication experiment reuse it
+ * for the vtable-clone hook.
+ */
+typedef struct _CCOMPOSITION_CREATE_RESULT
+{
+	ULONG64 surfaceHandle;      /* user-mode surface handle (valid in the caller process) */
+	ULONG64 objSurface;         /* kernel DxgkCompositionObject address                  */
+	ULONG64 innerThisPtr;       /* inner object pointer at +0x10 (Win10 17134: +0x8)     */
+	ULONG64 innerVftable0;      /* inner object vftable[0], the IsValid slot             */
+	UCHAR   errCode;            /* 0 = success, see CCOMPOSITION_ERR_*                   */
+	UCHAR   reserved[3];
+	LONG    status;             /* NTSTATUS of the failing step                          */
+} CCOMPOSITION_CREATE_RESULT, *PCCOMPOSITION_CREATE_RESULT;
+
+#define CCOMPOSITION_ERR_NONE             0
+#define CCOMPOSITION_ERR_PATTERN_MISSING  1
+#define CCOMPOSITION_ERR_CREATE_FAILED    2
+#define CCOMPOSITION_ERR_REF_FAILED       3
+#define CCOMPOSITION_HOOK_ERR_NOT_INIT    4   /* !commu -init not run first (no object state in kernel) */
+#define CCOMPOSITION_HOOK_ERR_BAD_OBJECT  5   /* outer+0x10 no longer points at the init-time inner object */
+#define CCOMPOSITION_HOOK_ERR_ALLOC       6   /* clone object / clone vftable pool allocation failed */
+#define CCOMPOSITION_HOOK_ERR_ALREADY     7   /* already hooked, repeated -hook rejected */
+#define CCOMPOSITION_UNHOOK_ERR_NOT_HOOKED 8  /* not hooked, -unhook is a no-op */
+#define CCOMPOSITION_HOOK_ERR_SLOT0_MISMATCH 9
+/* Original slot0 is not the expected mov eax,1 / ret (B8 01 00 00 00 C3):
+ * dxgkrnl build drift — vftable[0] is no longer the validation stub.
+ * Hook is refused to avoid hijacking the wrong function. */
+
+/*
+ * !commu -hook experiment (step 2, port of PIPI HookCComposition clone part):
+ * clone the inner composition object + its vftable, repoint outer+0x10 to the
+ * clone, and place the kernel hook into clone vftable[0]. Data-only: neither
+ * the original object nor the original vtable is ever modified.
+ */
+typedef struct _CCOMPOSITION_HOOK_RESULT
+{
+	ULONG64 cloneObject;        /* clone of the inner object (outer+0x10 now points here) */
+	ULONG64 cloneVtable;        /* clone of the vftable, slot0 = hook function            */
+	ULONG64 origSlot0;          /* original IsValid (the mov eax,1 / ret stub)            */
+	ULONG64 hookFn;             /* kernel hook address (kCFG-whitelisted)                 */
+	UCHAR   errCode;            /* 0 = success, see CCOMPOSITION_*_ERR_*                  */
+	UCHAR   reserved[3];
+	LONG    status;             /* NTSTATUS of the failing step                           */
+} CCOMPOSITION_HOOK_RESULT, *PCCOMPOSITION_HOOK_RESULT;
+
+typedef struct _CCOMPOSITION_UNHOOK_RESULT
+{
+	UCHAR errCode;              /* 0 = success, see CCOMPOSITION_*_ERR_*                  */
+	UCHAR reserved[3];
+	LONG  status;
+} CCOMPOSITION_UNHOOK_RESULT, *PCCOMPOSITION_UNHOOK_RESULT;
+
+/*
+ * Stack packet for the !commu -fire minimal closed loop. The user-mode stub
+ * parks this struct on the thread stack right under the syscall, the kernel
+ * hook reaches it through TrapFrame->Rsp and writes statusOut back.
+ * Must stay in sync with the Qt-side mirror in Hawkeye.cpp.
+ */
+typedef struct _CCOMMU_TEST_PACKET
+{
+	ULONG64 luidOut;            /* written by the legit NtValidate path (outer+0x18), 0 when hook dispatched */
+	ULONG64 markerIn;           /* user fills, kernel reads it as the payload proof                          */
+	ULONG64 statusOut;          /* kernel writes CCOMMU_TEST_PACKET_MARKER_DONE here on dispatch             */
+} CCOMMU_TEST_PACKET, *PCCOMMU_TEST_PACKET;
+
+#define CCOMMU_MAGIC                 0x646165446B776148ULL  /* ASCII "HawkDead", the channel identifier   */
+#define CCOMMU_TEST_PACKET_MARKER_DONE 0xC0DEFADEULL        /* kernel -> user "dispatch happened" marker  */
 
 #define MAX_SAMPLE_TID        65536 * 2
 

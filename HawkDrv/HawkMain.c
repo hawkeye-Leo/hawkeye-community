@@ -1,4 +1,4 @@
-#include "HawkMain.h"
+﻿#include "HawkMain.h"
 #include "..\common.h"
 #include "process.h"
 #include "memory.h"
@@ -7,6 +7,7 @@
 #include "hook.h"
 #include "draw_test_gdi.h"
 #include "protection.h"
+#include "ccsurface.h"
 
 PDEVICE_OBJECT g_HawkDevice = NULL;
 DWORD64 g_HawkImageBase = 0;
@@ -266,6 +267,54 @@ HawkDispatchDeviceControl(
 			break;
 		}
 		HawkIoctlUsermodeCallbackCall6(Irp);
+		return STATUS_SUCCESS;
+	}
+
+	case IOCTL_CCOMPOSITION_CREATE:
+	{
+		if (outputLength != sizeof(CCOMPOSITION_CREATE_RESULT))
+		{
+			status = STATUS_UNSUCCESSFUL;
+			break;
+		}
+		if (Irp->AssociatedIrp.SystemBuffer == NULL)
+		{
+			status = STATUS_UNSUCCESSFUL;
+			break;
+		}
+		HawkIoctlCCompositionCreate(Irp);
+		return STATUS_SUCCESS;
+	}
+
+	case IOCTL_CCOMPOSITION_HOOK:
+	{
+		if (outputLength != sizeof(CCOMPOSITION_HOOK_RESULT))
+		{
+			status = STATUS_UNSUCCESSFUL;
+			break;
+		}
+		if (Irp->AssociatedIrp.SystemBuffer == NULL)
+		{
+			status = STATUS_UNSUCCESSFUL;
+			break;
+		}
+		HawkIoctlCCompositionHook(Irp);
+		return STATUS_SUCCESS;
+	}
+
+	case IOCTL_CCOMPOSITION_UNHOOK:
+	{
+		if (outputLength != sizeof(CCOMPOSITION_UNHOOK_RESULT))
+		{
+			status = STATUS_UNSUCCESSFUL;
+			break;
+		}
+		if (Irp->AssociatedIrp.SystemBuffer == NULL)
+		{
+			status = STATUS_UNSUCCESSFUL;
+			break;
+		}
+		HawkIoctlCCompositionUnhook(Irp);
 		return STATUS_SUCCESS;
 	}
 
