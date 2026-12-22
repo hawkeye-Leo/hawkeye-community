@@ -566,6 +566,21 @@ VOID CCompositionUnhook(CCOMPOSITION_UNHOOK_RESULT* inout)
 }
 
 
+VOID Commu2Init(CCOMMU2_INIT_RESULT* inout)
+{
+	if (inout == NULL) {
+		return;
+	}
+
+	HawkDeviceIoControl(
+		IOCTL_CCOMMU2_INIT,
+		inout,
+		sizeof(CCOMMU2_INIT_RESULT),
+		inout,
+		sizeof(CCOMMU2_INIT_RESULT));
+}
+
+
 void SetHawkeyeInstanceMutex(HANDLE mutex)
 {
 	g_instanceMutex = mutex;

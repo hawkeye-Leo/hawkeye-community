@@ -35,6 +35,7 @@ VOID UsermodeCallbackCall6(USERMODE_CALLBACK_CALL6* inout);
 VOID CCompositionCreate(CCOMPOSITION_CREATE_RESULT* inout);
 VOID CCompositionHook(CCOMPOSITION_HOOK_RESULT* inout);
 VOID CCompositionUnhook(CCOMPOSITION_UNHOOK_RESULT* inout);
+VOID Commu2Init(CCOMMU2_INIT_RESULT* inout);
 
 DWORD EnableTestSigning(LPWSTR outLogBuf, DWORD outLogBufChars);
 DWORD DisableTestSigning(LPWSTR outLogBuf, DWORD outLogBufChars);

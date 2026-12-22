@@ -221,6 +221,7 @@ QVector<HawkeyeCommandEntry> hawkeyeCommandCatalog()
         { QStringLiteral("!screensnap"), QStringLiteral("Capture the primary display via BitBlt after temporarily patching dwmcore RenderForCapture (run !screensnap for usage)"), QStringLiteral("!screensnap") },
         { QStringLiteral("!draw_test"), QStringLiteral("Kernel-to-user callback: draw a 10x10 solid red box on the main window (run !draw_test for usage)"), QStringLiteral("!draw_test") },
         { QStringLiteral("!commu"), QStringLiteral("Hidden-communication experiment: composition surface + vtable-clone hook (run !commu for usage)"), QStringLiteral("!commu -init | -hook | -fire | -unhook") },
+        { QStringLiteral("!commu2"), QStringLiteral("PTE experiment: one shared kernel 4KB page; -init enables Owner per process (optionally -pid:<pid>), -test reads it raw (run !commu2 for usage)"), QStringLiteral("!commu2 -init [-pid:<pid>] | -test") },
         { QStringLiteral("!kernel_region"), QStringLiteral("Identify kernel address range type (run !kernel_region for usage)"), QStringLiteral("!kernel_region -va:<0x...> | !kernel_region -list") },
         { QStringLiteral("!inject_sim"), QStringLiteral("Inject unsigned stub DLL via CreateRemoteThread+LoadLibraryW (run !inject_sim for usage)"), QStringLiteral("!inject_sim -pid:<pid> | -stop") },
         { QStringLiteral("!inline_hook_sim"), QStringLiteral("Patch HawkUnsignedStub .text in-memory to stage inline_hook test (run !inline_hook_sim for usage)"), QStringLiteral("!inline_hook_sim -pid:<pid> | -stop") },
@@ -274,6 +275,24 @@ bool isMemoryIntegritySafeCommand(const QString& cmd)
         QStringLiteral("!disable_testsigning"),
     };
     return kSafeCommands.contains(cmd);
+}
+
+/*
+ * Raw user-mode read for !commu2 -test. Kept as its own function because MSVC
+ * refuses __try inside a function that requires C++ object unwinding. Any
+ * exception is handed back to the caller verbatim, no assumption about the code.
+ */
+static bool Commu2TryRead(ULONG64 va, ULONG64* valueOut, DWORD* exceptionCode)
+{
+    __try {
+        *valueOut = *(volatile ULONG64*)(ULONG_PTR)va;
+        *exceptionCode = 0;
+        return true;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) {
+        *exceptionCode = GetExceptionCode();
+        return false;
+    }
 }
 
 void setupCommandCompleter(QLineEdit* lineEdit)
@@ -5042,6 +5061,126 @@ void Hawkeye::handleCommandLine(const QString& command)
             setOutputText("  !commu -init  create composition surface + resolve kernel object info");
         }
     }
+    else if (cmd == "!commu2")
+    {
+        // -init stores the kernel VA, -test reads it back from user mode
+        static ULONG64 s_commu2Va = 0;
+        bool hasInit = false;
+        bool hasTest = false;
+        bool hasPidFlag = false;
+        bool pidValid = true;
+        quint64 targetPid = 0;
+        bool hasUnknown = false;
+        for (int i = 1; i < parts.size(); ++i) {
+            if (parts[i].compare("-init", Qt::CaseInsensitive) == 0) {
+                hasInit = true;
+            } else if (parts[i].compare("-test", Qt::CaseInsensitive) == 0) {
+                hasTest = true;
+            } else if (parts[i].startsWith("-pid:", Qt::CaseInsensitive)) {
+                hasPidFlag = true;
+                targetPid = parts[i].mid(5).toULongLong(&pidValid);
+                if (!pidValid || targetPid == 0 || targetPid > 0xFFFFFFFFull) {
+                    pidValid = false;
+                }
+            } else {
+                hasUnknown = true;
+            }
+        }
+
+        if (hasUnknown || (hasInit + hasTest) > 1 || (hasPidFlag && !hasInit) || (hasInit && !pidValid)) {
+            setOutputText("Usage: !commu2 -init [-pid:<pid>] | -test");
+            setOutputText("  PTE Owner experiment: one shared kernel 4KB page, per-process PML4E flip.");
+            setOutputText("  !commu2 -init            enable Owner for THIS process (creates the page once)");
+            setOutputText("  !commu2 -init -pid:<pid> also flip that process's own PML4E copy");
+            setOutputText("  !commu2 -test            user-mode raw read of that page (any exception is reported)");
+        }
+        else if (hasPidFlag && !pidValid) {
+            setOutputTextColored("Error: -pid value is not a valid pid.", QColor("#B71C1C"));
+        }
+        else if (hasInit) {
+            CCOMMU2_INIT_RESULT result = { 0 };
+            result.targetPid = (ULONG)targetPid;
+            Commu2Init(&result);
+
+            if (result.errCode == CCOMMU2_ERR_NONE && result.va != 0) {
+                s_commu2Va = result.va;
+                if (result.pageReused) {
+                    setOutputText("Page already exists, reused (no second allocation). [OK]");
+                }
+                else {
+                    setOutputText("Contiguous page allocated, Owner enabled on the whole walk. [OK]");
+                    setOutputText(QString("  PTE address : 0x%1").arg(result.pteAddress, 0, 16));
+                    setOutputText(QString("  PTE before  : 0x%1").arg(result.pteBefore, 0, 16));
+                    setOutputText(QString("  PTE after   : 0x%1").arg(result.pteAfter, 0, 16));
+                }
+                setOutputText(QString("  VA          : 0x%1").arg(result.va, 0, 16));
+                setOutputText(QString("  PA          : 0x%1").arg(result.pa, 0, 16));
+                setOutputText(QString("  PML4E       : 0x%1 -> 0x%2")
+                    .arg(result.pml4Before, 0, 16)
+                    .arg(result.pml4After, 0, 16));
+                setOutputText(QString("  Target PID  : %1")
+                    .arg(result.targetPid == 0 ? QString("current process") : QString::number(result.targetPid)));
+                setOutputText(QString("  Magic       : 0x%1").arg(static_cast<qulonglong>(CCOMMU2_MAGIC), 0, 16));
+            }
+            else {
+                setOutputTextColored(
+                    QString("[FAILED] !commu2 -init: errCode=%1 status=0x%2")
+                        .arg(result.errCode)
+                        .arg(static_cast<ULONG>(result.status), 0, 16),
+                    QColor("#B71C1C"));
+                if (result.errCode == CCOMMU2_ERR_PTE_BASE) {
+                    setOutputText("  g_PteBase is not resolved — run !pte once, then retry");
+                }
+                else if (result.errCode == CCOMMU2_ERR_ALLOC) {
+                    setOutputText("  MmAllocateContiguousMemory failed");
+                }
+                else if (result.errCode == CCOMMU2_ERR_PTE_STATE) {
+                    setOutputText("  leaf PTE unreadable or not present — see kernel DBGPRINT for which");
+                }
+                else if (result.errCode == CCOMMU2_ERR_PARENT_STATE) {
+                    setOutputText("  a parent entry (PDE/PDPTE/PML4E) is unreadable — see kernel DBGPRINT");
+                }
+                else if (result.errCode == CCOMMU2_ERR_PID) {
+                    setOutputText("  PsLookupProcessByProcessId failed for the -pid target — check the pid");
+                }
+            }
+        }
+        else if (hasTest) {
+            if (s_commu2Va == 0) {
+                setOutputTextColored("[FAILED] !commu2 -test: run !commu2 -init first (no page VA)", QColor("#B71C1C"));
+            }
+            else {
+                ULONG64 value = 0;
+                DWORD exceptionCode = 0;
+                const bool readOk = Commu2TryRead(s_commu2Va, &value, &exceptionCode);
+
+                if (readOk) {
+                    if (value == CCOMMU2_MAGIC) {
+                        setOutputText("User-mode read succeeded, magic matched. [OK]");
+                        setOutputText(QString("  VA    : 0x%1").arg(s_commu2Va, 0, 16));
+                        setOutputText(QString("  Value : 0x%1").arg(value, 0, 16));
+                    }
+                    else {
+                        setOutputTextColored("[FAILED] user-mode read returned an unexpected value", QColor("#B71C1C"));
+                        setOutputText(QString("  VA    : 0x%1").arg(s_commu2Va, 0, 16));
+                        setOutputText(QString("  Value : 0x%1 (magic 0x%2 expected)")
+                            .arg(value, 0, 16)
+                            .arg(static_cast<qulonglong>(CCOMMU2_MAGIC), 0, 16));
+                    }
+                }
+                else {
+                    setOutputTextColored(
+                        QString("[FAILED] user-mode read raised exception 0x%1").arg(exceptionCode, 8, 16, QChar('0')),
+                        QColor("#B71C1C"));
+                    setOutputText(QString("  VA    : 0x%1").arg(s_commu2Va, 0, 16));
+                    setOutputText("  The page stays unreachable from user mode even with Owner enabled on the whole walk.");
+                }
+            }
+        }
+        else {
+            setOutputText("Usage: !commu2 -init [-pid:<pid>] | -test");
+        }
+    }
     else if (cmd == "!draw_test")
     {
         draw_test(parts);
@@ -6143,6 +6282,7 @@ void Hawkeye::handleCommandLine(const QString& command)
 
         setOutputTextHeading("[Hidden Communication]");
         setOutputText("!commu - Hidden-communication experiment: kernel-created composition surface + vtable-clone hook + user-stack packet channel (run !commu for usage)");
+        setOutputText("!commu2 - PTE experiment: one shared kernel 4KB page, per-process PML4E flip via -init [-pid:<pid>], raw read via -test");
         setOutputText("");
 
         setOutputTextHeading("[Windows]");

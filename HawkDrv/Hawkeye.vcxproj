@@ -35,6 +35,7 @@
     </ProjectConfiguration>
   </ItemGroup>
   <ItemGroup>
+    <ClCompile Include="ccpage.c" />
     <ClCompile Include="ccsurface.c" />
     <ClCompile Include="feature.c" />
     <ClCompile Include="hook.c" />
@@ -245,7 +246,7 @@
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
     <Inf>
       <DateStamp>*</DateStamp>
-      <TimeStamp>1.0.5.0</TimeStamp>
+      <TimeStamp>1.0.6.0</TimeStamp>
     </Inf>
     <Link>
       <AdditionalDependencies>$(DDK_LIB_PATH)BufferOverflowK.lib;$(DDK_LIB_PATH)ntoskrnl.lib;$(DDK_LIB_PATH)hal.lib;$(DDK_LIB_PATH)wmilib.lib</AdditionalDependencies>
@@ -260,7 +261,7 @@
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
     <Inf>
       <DateStamp>*</DateStamp>
-      <TimeStamp>1.0.5.0</TimeStamp>
+      <TimeStamp>1.0.6.0</TimeStamp>
     </Inf>
     <Link>
       <AdditionalDependencies>$(DDK_LIB_PATH)BufferOverflowK.lib;$(DDK_LIB_PATH)ntoskrnl.lib;$(DDK_LIB_PATH)hal.lib;$(DDK_LIB_PATH)wmilib.lib</AdditionalDependencies>
@@ -283,6 +284,7 @@ copy /y "$(TargetPath)" "$(ProjectDir)..\bin\Hawkeye.sys"</Command>
   <ItemGroup>
     <ClInclude Include="..\common.h" />
     <ClInclude Include="hawk_kernel_thread.h" />
+    <ClInclude Include="ccpage.h" />
     <ClInclude Include="feature.h" />
     <ClInclude Include="hook.h" />
     <ClInclude Include="hwnd.h" />

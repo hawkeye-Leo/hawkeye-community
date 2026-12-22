@@ -8,6 +8,7 @@
 #include "draw_test_gdi.h"
 #include "protection.h"
 #include "ccsurface.h"
+#include "ccpage.h"
 
 PDEVICE_OBJECT g_HawkDevice = NULL;
 DWORD64 g_HawkImageBase = 0;
@@ -315,6 +316,22 @@ HawkDispatchDeviceControl(
 			break;
 		}
 		HawkIoctlCCompositionUnhook(Irp);
+		return STATUS_SUCCESS;
+	}
+
+	case IOCTL_CCOMMU2_INIT:
+	{
+		if (outputLength != sizeof(CCOMMU2_INIT_RESULT))
+		{
+			status = STATUS_UNSUCCESSFUL;
+			break;
+		}
+		if (Irp->AssociatedIrp.SystemBuffer == NULL)
+		{
+			status = STATUS_UNSUCCESSFUL;
+			break;
+		}
+		HawkIoctlCommu2Init(Irp);
 		return STATUS_SUCCESS;
 	}
 

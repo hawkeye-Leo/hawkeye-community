@@ -24,6 +24,7 @@
 #define IOCTL_CCOMPOSITION_CREATE               CTL_CODE(FILE_DEVICE_UNKNOWN, 21, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_CCOMPOSITION_HOOK                 CTL_CODE(FILE_DEVICE_UNKNOWN, 22, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_CCOMPOSITION_UNHOOK               CTL_CODE(FILE_DEVICE_UNKNOWN, 23, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_CCOMMU2_INIT                      CTL_CODE(FILE_DEVICE_UNKNOWN, 24, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
 typedef struct _ETW_TI_PPL_REQUEST
 {
@@ -103,6 +104,48 @@ typedef struct _CCOMMU_TEST_PACKET
 
 #define CCOMMU_MAGIC                 0x646165446B776148ULL  /* ASCII "HawkDead", the channel identifier   */
 #define CCOMMU_TEST_PACKET_MARKER_DONE 0xC0DEFADEULL        /* kernel -> user "dispatch happened" marker  */
+
+/*
+ * !commu2 experiment: allocate ONE 4KB contiguous page in the kernel, stamp
+ * CCOMMU2_MAGIC at offset 0, then enable the Owner (U/S, bit 2) on the WHOLE
+ * page-table walk. The leaf PTE/PDE/PDPTE live in the shared kernel tables
+ * (one flip = global), while each process keeps its own PML4 copy, so the
+ * PML4E is flipped per process: -init without pid covers the caller, -init
+ * -pid:<pid> attaches the target and flips its own copy. The page is created
+ * once; later -init calls reuse it (no second allocation). No restore on
+ * purpose -- one leaked page is fine for this exploration.
+ */
+typedef struct _CCOMMU2_INIT_RESULT
+{
+	ULONG64 va;             /* kernel VA of the allocated page                    */
+	ULONG64 pa;             /* physical address of the page                       */
+	ULONG64 pteAddress;     /* self-mapped VA of the leaf PTE (shared tables)     */
+	ULONG64 pteBefore;      /* leaf PTE before the flip (filled on creation only) */
+	ULONG64 pteAfter;       /* leaf PTE after the flip  (filled on creation only) */
+	ULONG64 pdeAddress;     /* self-mapped VA of the PDE                          */
+	ULONG64 pdeBefore;      /* PDE  before the flip (filled on creation only)     */
+	ULONG64 pdeAfter;       /* PDE  after the flip  (filled on creation only)     */
+	ULONG64 pdptAddress;    /* self-mapped VA of the PDPTE                        */
+	ULONG64 pdptBefore;     /* PDPTE before the flip (filled on creation only)    */
+	ULONG64 pdptAfter;      /* PDPTE after the flip  (filled on creation only)    */
+	ULONG64 pml4Address;    /* self-map VA of the PML4E flipped by THIS call (per-process copy) */
+	ULONG64 pml4Before;     /* PML4E before the flip                              */
+	ULONG64 pml4After;      /* PML4E after the flip                               */
+	ULONG   targetPid;      /* in/out: caller passes -pid (0 = caller process); kernel echoes it back */
+	ULONG   pageReused;     /* kernel sets 1 when the page already existed and was reused */
+	UCHAR   errCode;        /* 0 = success, see CCOMMU2_ERR_*                     */
+	UCHAR   reserved[3];
+	LONG    status;         /* NTSTATUS of the failing step                       */
+} CCOMMU2_INIT_RESULT, *PCCOMMU2_INIT_RESULT;
+
+#define CCOMMU2_ERR_NONE          0
+#define CCOMMU2_ERR_ALLOC         1   /* MmAllocateContiguousMemory returned NULL   */
+#define CCOMMU2_ERR_PTE_BASE      2   /* g_PteBase not resolved                     */
+#define CCOMMU2_ERR_PTE_STATE     3   /* leaf PTE not present                       */
+#define CCOMMU2_ERR_PARENT_STATE  4   /* a parent entry (PDE/PDPTE/PML4E) unreadable */
+#define CCOMMU2_ERR_PID           5   /* PsLookupProcessByProcessId failed for -pid */
+
+#define CCOMMU2_MAGIC           0x324554506B776148ULL  /* ASCII "HawkPTE2", stamped at page offset 0 */
 
 #define MAX_SAMPLE_TID        65536 * 2
 
